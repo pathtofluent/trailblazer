@@ -30,7 +30,9 @@ Choose **Whole folder** at the top and pick the season's folder.
 
 1. Pick the language you're learning and, optionally, the translation language.
 2. Trailblazer lists every video in the folder with the subtitles it paired it with: files beside the video that share its name or episode number (`S01E03`, `1x03`, `Episode 3`), or text tracks inside it. Rows with nothing to build, such as missing subtitles or no episode number, start unticked, with the reason shown.
-3. Untick anything you don't want and press **Create season deck**. You get one `.apkg` file for the whole season, in one deck.
+3. Untick anything you don't want and press **Create season deck**. You get one `.apkg` file for the whole season, or one per episode.
+
+Under **Decks**, choose **One deck for the whole show** or **One deck and one file per episode**. The second writes a separate `.apkg` for each episode, with its cards in a deck of its own named after the episode, such as `Show S01E03`. The deck name is then used only to start each file's name. Fill in **Put episode decks under** to have them land beneath a deck you name, such as `Staging::Show S01E03`.
 
 The options are set once for every episode, and there is no line-by-line review in this mode. Episodes already built are noted in `trailblazer_done.json` in the folder and start unticked next time. If a video has several audio tracks, the one in the language you're learning is used. Sub-folders aren't searched.
 

@@ -147,6 +147,40 @@ def test_show_name_is_not_read_as_a_language():
     assert rows[0]["target"] is None
 
 
+def test_episode_deck_is_the_show_or_a_deck_of_its_own():
+    assert tb.episode_deck("Show", "Show S01E03", False) == "Show"
+    assert tb.episode_deck("Show", "Show S01E03", True) == "Show S01E03"
+    assert tb.episode_deck("Spanish::Show", "Show S01E03", True) == "Show S01E03"
+    assert tb.episode_deck("Show", "Odd :: name", True) == "Odd - name"
+
+
+def test_episode_deck_goes_under_a_parent_when_one_is_given():
+    assert tb.episode_deck("Show", "Show S01E03", True, "SRS Staging") == "SRS Staging::Show S01E03"
+    assert tb.episode_deck("Show", "Show S01E03", True, " Spanish :: Staging ") == "Spanish::Staging::Show S01E03"
+    assert tb.episode_deck("Show", "Show S01E03", True, "  ") == "Show S01E03"
+    assert tb.episode_deck("Show", "Show S01E03", True, "::") == "Show S01E03"
+    assert tb.episode_deck("Show", "Show S01E03", False, "SRS Staging") == "Show"
+
+
+def test_package_puts_every_card_in_the_named_deck():
+    import json, shutil, sqlite3, tempfile, zipfile
+    tmp = tempfile.mkdtemp()
+    try:
+        out = os.path.join(tmp, "t.apkg")
+        notes = [{"guid": g, "tags": ["Trailblazer"], "fields": [g] + [""] * (len(tb.FIELDS) - 1)} for g in "ab"]
+        tb.write_apkg(out, tb.episode_deck("Show", "Show S01E03", True), notes, tmp, [])
+        with zipfile.ZipFile(out) as z:
+            z.extract("collection.anki2", tmp)
+        db = sqlite3.connect(os.path.join(tmp, "collection.anki2"))
+        decks = {int(k): v["name"] for k, v in json.loads(db.execute("select decks from col").fetchone()[0]).items()}
+        cards = [decks[did] for (did,) in db.execute("select did from cards order by id")]
+        db.close()
+        assert sorted(decks.values()) == ["Default", "Show S01E03"]
+        assert cards == ["Show S01E03", "Show S01E03"]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_")]
     failed = 0

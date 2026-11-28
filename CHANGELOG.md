@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.0 (2026-11-28)
+- Whole folder mode has a new **Decks** choice: **One deck for the whole show**, as before, or **One deck and one file per episode**. The second writes a file for each episode, `<deck name> - <episode>.apkg`, with its cards in a deck of its own named after the episode (`Show S01E03`). The choice is remembered.
+- **Put episode decks under** names a parent deck for the episode decks, so they land as `SRS Staging::Show S01E03` rather than at the top level. Empty by default.
+- With a file per episode, each file is written as soon as its episode is done. Cancelling keeps the files already finished and records them.
+- A card is the same card under either choice, so building a show again the other way updates its cards rather than duplicating them.
+
 ## 1.6.0 (2026-11-28)
 - New: **Whole folder** mode. Point Trailblazer at a season's folder and it pairs every video with its subtitles and translation, by file name or episode number (`S01E03`, `1x03`, `Episode 3`), using subtitle files beside the videos or text tracks inside them. Check the list, untick what you don't want, and get one deck file for the whole season.
 - Episodes already built are recorded in `trailblazer_done.json` in the season's folder and start unticked next time. Tick one to build it again.
@@ -38,4 +44,5 @@
 
 ## Known gaps
 - A card's identity includes its deck name. An episode built into one deck and later into another is imported as new cards, not updated. Untick episodes already in Anki under another deck when building a season.
+- One deck and one file per episode is confirmed in Anki, with the episode's deck under a parent and Waypoint picking the cards up. Cancelling part-way is untested.
 - Cancel during a whole-folder build, and a season folder that can't be written to, are untested.

@@ -16,7 +16,7 @@ import unicodedata, webbrowser, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-APP, VERSION = "PathToFluent Trailblazer", "1.6.0"
+APP, VERSION = "PathToFluent Trailblazer", "1.7.0"
 TOKEN = secrets.token_urlsafe(16)
 MEDIA_EXT = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".webm", ".ts", ".flv", ".wmv", ".mpg",
              ".mpeg", ".mp3", ".m4a", ".m4b", ".aac", ".flac", ".ogg", ".opus", ".wav"}
@@ -24,7 +24,7 @@ SUB_EXT = {".srt", ".vtt", ".ass", ".ssa"}
 TEXT_SUB_CODECS = {"subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text"}
 MODEL_ID = 1763738100331          # fixed, so every deck shares one "Trailblazer" note type
 STATE = {"video": None, "probe": None, "season": None}
-JOB = {"state": "idle", "done": 0, "total": 0, "message": "", "path": "", "failures": 0}
+JOB = {"state": "idle", "done": 0, "total": 0, "message": "", "path": "", "failures": 0, "files": 0}
 JOB_LOCK = threading.Lock()
 CANCEL = threading.Event()
 
@@ -354,6 +354,16 @@ def record_built(record, deck, built, date):
     rows += [{"episode": label, "deck": deck, "cards": cards, "date": date} for label, cards in built]
     rows.sort(key=lambda e: (e["deck"].lower(), e["episode"].lower()))
     return {"version": 1, "built": rows}
+
+
+def episode_deck(deck, episode, per_episode, parent=""):
+    """The deck an episode's cards go into: the show's deck, or a deck of its own named after the episode,
+    placed under `parent` when one is given."""
+    if not per_episode:
+        return deck
+    name = re.sub(r"\s*::\s*", " - ", episode).strip() or "Episode"
+    parent = "::".join(p.strip() for p in (parent or "").split("::") if p.strip())
+    return "%s::%s" % (parent, name) if parent else name
 
 
 def plan_season(files, embedded, target, trans, record=None, deck=""):
@@ -737,11 +747,22 @@ def generate_season(req):
     season = STATE["season"]
     folder, probes = season["folder"], season["probes"]
     deck = (req.get("deck") or os.path.basename(folder)).strip()
+    per_episode = bool(req.get("per_episode"))
     work = tempfile.mkdtemp(prefix="trailblazer_media_")
-    failed, built, all_notes, all_media = [], [], [], []
+    failed, built, all_notes, all_media, outs = [], [], [], [], []
+    out_dir = writable_dir(req.get("outdir") or folder)
+
+    def write_record():
+        rec_dir = folder if os.access(folder, os.W_OK) else out_dir
+        rec_path = os.path.join(rec_dir, DONE_FILE)
+        record = record_built(read_record(rec_dir), deck, built, time.strftime("%Y-%m-%d"))
+        with open(rec_path, "w", encoding="utf-8") as f:
+            json.dump(record, f, ensure_ascii=False, indent=1)
+        return rec_path
+
     try:
         set_job(state="running", done=0, total=0, message="Reading subtitles…", path="", failures=0,
-                failed=[], record="")
+                failed=[], record="", files=0)
         jobs = []
         for video in req["episodes"]:
             row = season["rows"].get(video)
@@ -767,25 +788,44 @@ def generate_season(req):
                     JOB["done"] += len(lines)
                 continue
             if res is None:
-                set_job(state="cancelled", message="Cancelled. No deck was written.")
+                if outs:                                      # per-episode files already written are kept
+                    set_job(state="cancelled", path=outs[0], files=len(outs), record=write_record(),
+                            message="Cancelled. %d episode file%s already written %s kept, in %s."
+                                    % (len(outs), "" if len(outs) == 1 else "s",
+                                       "is" if len(outs) == 1 else "are", out_dir))
+                else:
+                    set_job(state="cancelled", message="Cancelled. No deck was written.")
                 return
-            all_notes += res[0]
-            all_media += res[1]
+            if per_episode:                                   # one file per episode, written as it is finished
+                out = os.path.join(out_dir, deck_filename(deck, row["episode"]))
+                try:
+                    write_apkg(out, episode_deck(deck, row["episode"], True, req.get("parent")), res[0], work, res[1])
+                except Exception as e:
+                    failed.append({"episode": row["episode"], "reason": str(e) or e.__class__.__name__})
+                    continue
+                finally:
+                    for m in res[1]:
+                        try:
+                            os.remove(os.path.join(work, m))
+                        except OSError:
+                            pass
+                outs.append(out)
+                set_job(path=outs[0], files=len(outs))
+            else:
+                all_notes += res[0]
+                all_media += res[1]
             built.append((row["episode"], len(res[0])))
         if not built:
             set_job(state="error", message="No episode could be built.", failed=failed)
             return
-        set_job(message="Packing the deck…", failed=failed)
-        out = os.path.join(writable_dir(req.get("outdir") or folder), deck_filename(deck))
-        write_apkg(out, deck, all_notes, work, all_media)
-        rec_dir = folder if os.access(folder, os.W_OK) else os.path.dirname(out)
-        rec_path = os.path.join(rec_dir, DONE_FILE)
-        record = record_built(read_record(rec_dir), deck, built, time.strftime("%Y-%m-%d"))
-        with open(rec_path, "w", encoding="utf-8") as f:
-            json.dump(record, f, ensure_ascii=False, indent=1)
-        set_job(state="done", path=out, record=rec_path, failed=failed,
-                message="%d cards from %d episode%s written." % (len(all_notes), len(built),
-                                                                 "" if len(built) == 1 else "s"))
+        if not per_episode:
+            set_job(message="Packing the deck…", failed=failed)
+            outs.append(os.path.join(out_dir, deck_filename(deck)))
+            write_apkg(outs[0], deck, all_notes, work, all_media)
+        set_job(state="done", path=outs[0], files=len(outs), record=write_record(), failed=failed,
+                message="%d cards from %d episode%s written%s." % (
+                    sum(n for _, n in built), len(built), "" if len(built) == 1 else "s",
+                    ", one file per episode, in %s" % out_dir if per_episode else ""))
     except Exception as e:
         set_job(state="error", message=str(e) or e.__class__.__name__, failed=failed)
     finally:
@@ -936,7 +976,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("No episodes ticked.")
                 CANCEL.clear()
                 set_job(state="running", done=0, total=0, message="Starting…", path="", failures=0,
-                        failed=[], record="")
+                        failed=[], record="", files=0)
                 threading.Thread(target=generate_season, args=(req,), daemon=True).start()
                 return self._send(200, {"ok": True})
             if u.path == "/api/cancel":
@@ -1008,7 +1048,9 @@ macOS: install Homebrew from brew.sh, then run <code>brew install ffmpeg</code> 
 <div class="row"><label>Folder</label><input type="text" id="folder" placeholder="Click Browse, or paste a full path" spellcheck="false"><button id="bfolder">Browse…</button></div>
 <div class="row"><label>Language you're learning</label><select id="flang" style="flex:0"></select></div>
 <div class="row"><label>Translation (optional)</label><select id="ftrans" style="flex:0"></select></div>
-<div class="row"><label>Deck name</label><input type="text" id="fdeck" placeholder="The folder's name"><span class="hint" style="margin:0">One deck for the whole show</span></div>
+<div class="row"><label>Deck name</label><input type="text" id="fdeck" placeholder="The folder's name"></div>
+<div class="row"><label>Decks</label><select id="fsplit" style="flex:0 0 auto"><option value="show">One deck for the whole show</option><option value="episode">One deck and one file per episode</option></select><span class="hint" style="margin:0" id="fsplithint"></span></div>
+<div class="row hide" id="fparentrow"><label>Put episode decks under</label><input type="text" id="fparent" placeholder="Leave empty for decks at the top level"><span class="hint" style="margin:0" id="fparenthint"></span></div>
 <details><summary>Timing, clean-up, audio and image options (used for every episode)</summary>
 <div class="row"><label>Shift subtitles by</label><input type="number" id="fshift" value="0" step="50"> ms</div>
 <div class="row"><label>Shift translation by</label><input type="number" id="ftshift" value="0" step="50"> ms</div>
@@ -1168,6 +1210,11 @@ $("#folder").oninput=fready;
 $("#bfolder").onclick=()=>browse("dir",$("#folder").value||store("sdDir")||"",p=>{$("#folder").value=p;fready();if(!$("#fdeck").value)$("#fdeck").value=base(p);scan()});
 ["flang","ftrans"].forEach(id=>$("#"+id).onchange=()=>{store("tbLang",$("#flang").value);store("tbTrans",$("#ftrans").value);if(S.season)scan()});
 $("#fdeck").onchange=()=>{if(S.season)scan()};
+const fsplit=()=>{const e=$("#fsplit").value=="episode",par=$("#fparent").value.trim();store("tbSplit",$("#fsplit").value);store("tbParent",par);
+  $("#fparentrow").classList.toggle("hide",!e);$("#fparenthint").textContent=par?"e.g. "+par+"::Show S01E03":"";
+  $("#fsplithint").textContent=e?"One file per episode, each with a deck of its own named after the episode. The deck name above only starts the file names.":"Episodes are told apart by tag."};
+$("#fparent").value=store("tbParent")||"";$("#fparent").oninput=fsplit;
+$("#fsplit").value=store("tbSplit")=="episode"?"episode":"show";$("#fsplit").onchange=fsplit;fsplit();
 const fopts=()=>({folder:$("#folder").value.trim().replace(/^["']|["']$/g,""),deck:$("#fdeck").value.trim(),target:$("#flang").value,trans:$("#ftrans").value,
   shift:+$("#fshift").value||0,trans_shift:+$("#ftshift").value||0,strip_sfx:$("#fsfx").checked,join:$("#fjoin").checked});
 async function scan(){$("#ferr1").textContent="";$("#fscan").disabled=true;$("#fscanmsg").textContent="Looking through the folder…";
@@ -1189,7 +1236,7 @@ const fsetAll=on=>{S.season.rows.forEach(r=>{if(r.target)r.ticked=on});frender()
 $("#fall").onclick=()=>fsetAll(true);$("#fnone").onclick=()=>fsetAll(false);
 $("#fgo").onclick=async()=>{$("#ferr2").textContent="";$("#fdone").classList.add("hide");
   const episodes=S.season.rows.filter(r=>r.ticked).map(r=>r.video);
-  try{await api("/api/season/generate",Object.assign(fopts(),{episodes,outdir:S.season.folder,audio:$("#fwaudio").checked,snapshot:$("#fwshot").checked,
+  try{await api("/api/season/generate",Object.assign(fopts(),{episodes,per_episode:$("#fsplit").value=="episode",parent:$("#fparent").value.trim(),outdir:S.season.folder,audio:$("#fwaudio").checked,snapshot:$("#fwshot").checked,
     pad_before:+$("#fpadb").value||0,pad_after:+$("#fpada").value||0,bitrate:+$("#fbitrate").value,width:+$("#fwidth").value||480}))}
   catch(e){$("#ferr2").textContent=e.message;return}
   $("#fgo").disabled=true;$("#fscan").disabled=true;$("#fcancel").classList.remove("hide");$("#fprog").classList.remove("hide");fpoll()};
@@ -1199,9 +1246,9 @@ async function fpoll(){let j;try{j=await api("/api/job")}catch(e){setTimeout(fpo
   $("#fgo").disabled=false;$("#fcancel").classList.add("hide");$("#fprog").classList.add("hide");fready();
   const fl=(j.failed||[]).map(f=>`<li>${esc(f.episode)}: ${esc(f.reason)}</li>`).join("");
   if(j.state=="error"){$("#ferr2").innerHTML=esc("Couldn't create the deck: "+j.message)+(fl?`<ul class="fail">${fl}</ul>`:"")}
-  if(j.state=="cancelled")$("#ferr2").textContent=j.message;
-  if(j.state=="done"){$("#fdonemsg").textContent="Season deck ready — "+j.message+(j.failures?` (${j.failures} lines are missing audio or a snapshot.)`:"");
-    $("#fdonepath").textContent=j.path;$("#frecpath").textContent="Built episodes recorded in "+j.record;
+  if(j.state=="cancelled"){const m=j.message,n=j.files;if(n)await scan();$("#ferr2").textContent=m}
+  if(j.state=="done"){$("#fdonemsg").textContent=(j.files>1?"Episode decks ready — ":"Season deck ready — ")+j.message+(j.failures?` (${j.failures} lines are missing audio or a snapshot.)`:"");
+    $("#fdonepath").textContent=j.files>1?j.files+" files; the first is "+j.path:j.path;$("#fdl").classList.toggle("hide",j.files>1);$("#frecpath").textContent="Built episodes recorded in "+j.record;
     $("#ffailed").innerHTML=fl?`<p class="hint" style="margin:10px 0 0">Left out:</p><ul class="fail">${fl}</ul>`:"";$("#fdone").classList.remove("hide");
     await scan();$("#fdone").classList.remove("hide")}}
 $("#fcancel").onclick=()=>api("/api/cancel",{x:1});
