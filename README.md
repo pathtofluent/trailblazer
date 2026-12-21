@@ -34,7 +34,7 @@ Choose **Whole folder** at the top and pick the season's folder.
 
 Under **Decks**, choose **One deck for the whole show** or **One deck and one file per episode**. The second writes a separate `.apkg` for each episode, with its cards in a deck of its own named after the episode, such as `Show S01E03`. The deck name is then used only to start each file's name. Fill in **Put episode decks under** to have them land beneath a deck you name, such as `Staging::Show S01E03`.
 
-The options are set once for every episode, and there is no line-by-line review in this mode. Episodes already built are noted in `trailblazer_done.json` in the folder and start unticked next time. If a video has several audio tracks, the one in the language you're learning is used. Sub-folders aren't searched.
+The options are set once for every episode, and there is no line-by-line review in this mode. Episodes already built, in either mode, are noted in `trailblazer_done.json` in the folder and start unticked next time. If a video has several audio tracks, the one in the language you're learning is used. Sub-folders aren't searched.
 
 Importing the same episode again updates its cards instead of duplicating them.
 

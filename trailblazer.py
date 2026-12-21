@@ -16,7 +16,7 @@ import unicodedata, webbrowser, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-APP, VERSION = "PathToFluent Trailblazer", "1.7.0"
+APP, VERSION = "PathToFluent Trailblazer", "1.7.1"
 TOKEN = secrets.token_urlsafe(16)
 MEDIA_EXT = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".webm", ".ts", ".flv", ".wmv", ".mpg",
              ".mpeg", ".mp3", ".m4a", ".m4b", ".aac", ".flac", ".ogg", ".opus", ".wav"}
@@ -347,6 +347,16 @@ def built_on(record, deck, label):
     return None
 
 
+def built_elsewhere(record, deck, label):
+    """(date, deck) of the latest build of this episode into a different deck, or None."""
+    rows = [e for e in (record or {}).get("built", [])
+            if e.get("episode") == label and e.get("deck") != deck and e.get("date")]
+    if not rows:
+        return None
+    last = max(rows, key=lambda e: e["date"])
+    return last["date"], last.get("deck") or ""
+
+
 def record_built(record, deck, built, date):
     """Return a new record with `built` ([(label, cards), ...]) added for `deck` on `date`."""
     rows = [e for e in (record or {}).get("built", [])
@@ -408,8 +418,12 @@ def plan_season(files, embedded, target, trans, record=None, deck=""):
             notes.insert(0, "no subtitles")
             ticked = False
         date = built_on(record, deck, stem)
+        other = None if date else built_elsewhere(record, deck, stem)
         if date:
             notes.insert(0, "built on %s" % date)
+            ticked = False
+        elif other:                                           # same episode, another deck: new cards if built
+            notes.insert(0, "built on %s into deck %s" % other)
             ticked = False
         label = ("S%02dE%02d" % key if key[0] is not None else "E%02d" % key[1]) if key else ""
         rows.append({"video": v, "episode": stem, "number": label, "key": key,
@@ -643,7 +657,8 @@ def writable_dir(path):
 
 
 def deck_filename(deck, episode=None):
-    name = deck.replace("::", " - ") if episode is None or deck == episode \
+    last = deck.split("::")[-1].strip()                       # a deck that already ends in the episode's name
+    name = deck.replace("::", " - ") if episode is None or episode in (deck, last) \
         else "%s - %s" % (deck.replace("::", " - "), episode)
     return re.sub(r'[\\/:*?"<>|]+', "-", name).strip() + ".apkg"
 
@@ -662,8 +677,13 @@ def generate(req):
             return
         notes, media = built
         set_job(message="Packing the deck…")
-        out = os.path.join(writable_dir(req.get("outdir") or pr["folder"]), deck_filename(deck, episode))
+        out_dir = writable_dir(req.get("outdir") or pr["folder"])
+        out = os.path.join(out_dir, deck_filename(deck, episode))
         write_apkg(out, deck, notes, work, media)
+        try:                                                  # the deck is made; a record that can't be written is no failure
+            write_record(pr["folder"], out_dir, deck, [(pr["stem"], len(notes))])
+        except OSError:
+            pass
         set_job(state="done", path=out, message="%d cards written." % len(notes))
     except Exception as e:                                # surfaced in the interface
         set_job(state="error", message=str(e) or e.__class__.__name__)
@@ -700,6 +720,17 @@ def read_record(folder):
             return json.load(f)
     except (OSError, ValueError):
         return None
+
+
+def write_record(folder, out_dir, deck, built):
+    """Add `built` ([(label, cards), ...]) to the record in `folder`, or beside the deck file when the
+    folder can't be written to. Returns the record's path."""
+    rec_dir = folder if os.access(folder, os.W_OK) else out_dir
+    rec_path = os.path.join(rec_dir, DONE_FILE)
+    record = record_built(read_record(rec_dir), deck, built, time.strftime("%Y-%m-%d"))
+    with open(rec_path, "w", encoding="utf-8") as f:
+        json.dump(record, f, ensure_ascii=False, indent=1)
+    return rec_path
 
 
 def scan_season(req):
@@ -751,14 +782,6 @@ def generate_season(req):
     work = tempfile.mkdtemp(prefix="trailblazer_media_")
     failed, built, all_notes, all_media, outs = [], [], [], [], []
     out_dir = writable_dir(req.get("outdir") or folder)
-
-    def write_record():
-        rec_dir = folder if os.access(folder, os.W_OK) else out_dir
-        rec_path = os.path.join(rec_dir, DONE_FILE)
-        record = record_built(read_record(rec_dir), deck, built, time.strftime("%Y-%m-%d"))
-        with open(rec_path, "w", encoding="utf-8") as f:
-            json.dump(record, f, ensure_ascii=False, indent=1)
-        return rec_path
 
     try:
         set_job(state="running", done=0, total=0, message="Reading subtitles…", path="", failures=0,
@@ -822,7 +845,7 @@ def generate_season(req):
             set_job(message="Packing the deck…", failed=failed)
             outs.append(os.path.join(out_dir, deck_filename(deck)))
             write_apkg(outs[0], deck, all_notes, work, all_media)
-        set_job(state="done", path=outs[0], files=len(outs), record=write_record(), failed=failed,
+        set_job(state="done", path=outs[0], files=len(outs), record=write_record(folder, out_dir, deck, built), failed=failed,
                 message="%d cards from %d episode%s written%s." % (
                     sum(n for _, n in built), len(built), "" if len(built) == 1 else "s",
                     ", one file per episode, in %s" % out_dir if per_episode else ""))

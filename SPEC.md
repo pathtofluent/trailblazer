@@ -4,7 +4,7 @@ status: testing
 owner: PathToFluent
 type: Local browser app (Python)
 created: 2026-11-28
-updated: 2026-11-28
+updated: 2026-12-21
 ---
 
 # Trailblazer: whole-folder import
@@ -58,6 +58,9 @@ Building
 Skipping episodes already built
 21. After a successful build, Trailblazer records each episode it built in `trailblazer_done.json` in the season's folder: the episode label, the deck name, the number of cards and the date.
 22. When the folder is opened again, episodes in that record for the same deck name start unticked, marked "built on <date>". Ticking one builds it again.
+22a. An episode recorded only under a different deck name also starts unticked, marked "built on <date> into deck <name>". Ticking it builds it into the deck typed in, as new cards (rule 13b).
+22b. One episode mode adds its episode to the same record, in the video's folder, under the deck name typed in. If the record can't be written the deck is still made.
+22c. A deck file's name does not repeat the episode: when the deck name, or its last part after `::`, is the episode's name, the file is `<deck name>.apkg`.
 23. If the folder can't be written to, the record goes beside the deck file instead, and the end screen says where.
 24. The record is never used to delete or change anything in Anki. It only decides which rows start ticked.
 
@@ -71,7 +74,8 @@ Skipping episodes already built
 | 4 | Episode 5 has `.es.srt` and an embedded Spanish track | The `.es.srt` is used (rule 9) |
 | 5 | Episode 7 has no Spanish subtitles | Row unticked, "no subtitles"; the other episodes build |
 | 6 | Episodes 1 to 4 built yesterday into deck "Show"; folder opened again with 6 more episodes added | Rows 1 to 4 unticked, "built on 2026-11-28"; rows 5 to 10 ticked |
-| 7 | Same as 6, but the deck name changed to "Show 2" | All 10 rows ticked (rule 22 matches on deck name) |
+| 7 | Same as 6, but the deck name changed to "Show 2" | Episodes 1 to 4 unticked, marked "built on 2026-11-28 into deck Show"; 5 to 10 ticked (rule 22a) |
+| 13 | One episode mode, deck `SRS Staging::Show S01E01`, video `Show S01E01.mkv` | File `SRS Staging - Show S01E01.apkg`; the record gains Show S01E01 under that deck; the folder opened later with deck "Show" shows that row unticked, "built on <date> into deck SRS Staging::Show S01E01" |
 | 8 | Episode 2's subtitle file is empty | Season built without episode 2; end screen: "S01E02: no subtitle lines found"; episode 2 not recorded |
 | 9 | `bonus.mp4` with no episode number and no matching subtitles | Listed last, unticked, "no episode number" |
 | 10 | Episode 3 was built earlier on its own, as `Show S01E03` in deck "Show" | Built again into deck "Show", its cards are updated in place, not duplicated |
@@ -121,7 +125,8 @@ Skipping episodes already built
 | Line counts are shown for subtitle files; embedded tracks say "later" and are counted when built | Reading an embedded track means running ffmpeg on the whole video for every row |
 | An episode whose subtitle file has no lines is unticked in the list already, as well as failing at build time if ticked | The problem shows before the build, not after |
 | With several audio tracks, the one tagged with the language being learned is used, else the first; the row names it | Dubbed releases often put English first |
-| One-episode mode does not write `trailblazer_done.json` | The record is for seasons; one-episode builds are updated by re-import anyway |
+| One-episode mode writes to `trailblazer_done.json` too (changed 2026-12-21; it did not before) | The owner builds one episode at a time into a staging deck, and the folder view must know which are done |
+| An episode recorded under another deck name starts unticked rather than ticked (changed 2026-12-21) | Building it again under a new deck name makes duplicate cards; the row says where it went, and a tick overrides |
 | After a build the list is refreshed, so the episodes just built show "built on" | What the next run will do is visible at once |
 | The season's deck file is saved as `<deck name>.apkg` in the season's folder | Rule 20 |
 
@@ -148,6 +153,7 @@ Skipping episodes already built
 - When done, update: status, the stage checkboxes, "Decisions made", and the log.
 
 ## 13. Log
+- 2026-12-21: Version 1.7.1, rules 22a to 22c. Found on the owner's first one-episode build after the media drive was renamed: the deck file's name carried the episode twice, and nothing was recorded, so the folder view would have offered the episode again. 26 tests passing in `tests/test_season.py`, 9 in `tests/test_clean.py`. Not tested: either fix from the browser, a real build, an unwritable folder.
 - 2026-11-28: Owner imported an episode file built with the parent set to the staging deck: the cards landed under it, and Waypoint's reconcile picked them up (its label queue afterwards held 300 cards from that build, 89 of them with one unknown word). Rule 13c confirmed in Anki. Still untested: Cancel part-way, switching the choice on cards already in Anki.
 - 2026-11-28: Rule 13c added to 1.7.0: a parent deck for episode decks. 22 tests passing. Built from the browser on the made-up season with the parent set: two files, cards in `SRS Staging::Serie S01E01` and `SRS Staging::Serie 1x02`, the end screen counts the files and hides Download a copy, and the built episodes show "built on" afterwards. Not tested: importing such a file into Anki (the parent is not in the file; Anki is expected to create it or use the one already there), Waypoint sorting across the sub-decks, Cancel part-way.
 - 2026-11-28: Owner built a show with One deck and one file per episode from the browser: one file per episode was written, and one was imported into Anki. Noted from the owner's intended use (one episode an evening into a staging deck that Waypoint sorts): a deck named after each episode lands outside the staging deck and has to be moved in by hand. Still untested: Cancel part-way, switching the choice on cards already in Anki.

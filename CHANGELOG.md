@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.1 (2026-12-21)
+- One episode mode now notes the episode in `trailblazer_done.json` in the video's folder, as Whole folder mode does.
+- In Whole folder mode, an episode already built into a different deck starts unticked and says which: "built on 2026-12-21 into deck SRS Staging::Show S01E01". Before, it started ticked and building it made duplicate cards. Tick it to build it anyway.
+- A deck file's name no longer repeats the episode. A deck named `SRS Staging::Show S01E01` is saved as `SRS Staging - Show S01E01.apkg`, not `SRS Staging - Show S01E01 - Show S01E01.apkg`.
+
 ## 1.7.0 (2026-11-28)
 - Whole folder mode has a new **Decks** choice: **One deck for the whole show**, as before, or **One deck and one file per episode**. The second writes a file for each episode, `<deck name> - <episode>.apkg`, with its cards in a deck of its own named after the episode (`Show S01E03`). The choice is remembered.
 - **Put episode decks under** names a parent deck for the episode decks, so they land as `SRS Staging::Show S01E03` rather than at the top level. Empty by default.
@@ -43,6 +48,7 @@
 - First version.
 
 ## Known gaps
-- A card's identity includes its deck name. An episode built into one deck and later into another is imported as new cards, not updated. Untick episodes already in Anki under another deck when building a season.
+- A card's identity includes its deck name. An episode built into one deck and later into another is imported as new cards, not updated. From 1.7.1 such episodes start unticked if Trailblazer recorded the earlier build; episodes built before 1.7.1 in One episode mode are not in the record.
+- The 1.7.1 changes are covered by tests but have not been tried from the browser.
 - One deck and one file per episode is confirmed in Anki, with the episode's deck under a parent and Waypoint picking the cards up. Cancelling part-way is untested.
 - Cancel during a whole-folder build, and a season folder that can't be written to, are untested.

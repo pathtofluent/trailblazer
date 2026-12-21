@@ -79,11 +79,11 @@ def test_example_6_built_episodes_start_unticked():
     assert all(r["ticked"] for r in rows[4:])
 
 
-def test_example_7_record_matches_on_deck_name():
+def test_example_7_another_deck_name_is_unticked_and_named():
     files = ["Show S01E01.mkv", "Show S01E01.es.srt"]
     rec = tb.record_built(None, "Show", [("Show S01E01", 300)], "2026-11-28")
     rows = tb.plan_season(files, {}, "es", "", rec, "Show 2")
-    assert rows[0]["ticked"]
+    assert not rows[0]["ticked"] and rows[0]["notes"][0] == "built on 2026-11-28 into deck Show"
 
 
 def test_record_replaces_an_earlier_entry_for_the_same_episode():
@@ -179,6 +179,39 @@ def test_package_puts_every_card_in_the_named_deck():
         assert cards == ["Show S01E03", "Show S01E03"]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_deck_file_name_does_not_repeat_the_episode():
+    assert tb.deck_filename("Show", "Show S01E01") == "Show - Show S01E01.apkg"
+    assert tb.deck_filename("Show S01E01", "Show S01E01") == "Show S01E01.apkg"
+    assert tb.deck_filename("SRS Staging::Show S01E01", "Show S01E01") == "SRS Staging - Show S01E01.apkg"
+    assert tb.deck_filename("SRS Staging::Show") == "SRS Staging - Show.apkg"
+
+
+def test_episode_built_into_another_deck_starts_unticked_and_says_where():
+    files = ["Show S01E01.mkv", "Show S01E01.es.srt", "Show S01E02.mkv", "Show S01E02.es.srt"]
+    rec = tb.record_built(None, "SRS Staging::Show S01E01", [("Show S01E01", 300)], "2026-12-21")
+    rows = tb.plan_season(files, {}, "es", "", rec, "Show")
+    one, two = row(rows, "Show S01E01.mkv"), row(rows, "Show S01E02.mkv")
+    assert not one["ticked"] and one["notes"][0] == "built on 2026-12-21 into deck SRS Staging::Show S01E01"
+    assert two["ticked"]
+
+
+def test_same_deck_build_is_reported_before_another_deck():
+    rec = tb.record_built(None, "Other", [("Show S01E01", 300)], "2026-12-21")
+    rec = tb.record_built(rec, "Show", [("Show S01E01", 300)], "2026-12-01")
+    rows = tb.plan_season(["Show S01E01.mkv", "Show S01E01.es.srt"], {}, "es", "", rec, "Show")
+    assert rows[0]["notes"][0] == "built on 2026-12-01"
+
+
+def test_record_is_written_and_added_to():
+    import tempfile, json
+    d = tempfile.mkdtemp()
+    path = tb.write_record(d, d, "Show", [("Show S01E01", 300)])
+    tb.write_record(d, d, "SRS Staging::Show S01E02", [("Show S01E02", 280)])
+    rec = json.load(open(path, encoding="utf-8"))
+    assert os.path.basename(path) == "trailblazer_done.json" and len(rec["built"]) == 2
+    assert tb.built_on(rec, "Show", "Show S01E01") and tb.built_elsewhere(rec, "Show", "Show S01E02")
 
 
 if __name__ == "__main__":
