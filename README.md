@@ -48,7 +48,9 @@ If you made cards with an earlier Trailblazer, don't re-import them. In Anki, us
 
 | Tool | What it does |
 |------|--------------|
+| [Trailhead](https://github.com/pathtofluent/trailhead) | One page from which the others are started |
 | [Trailblazer](https://github.com/pathtofluent/trailblazer) | Turns a video and its subtitles into an Anki deck |
+| [Beeline](https://github.com/pathtofluent/beeline) | Condenses an episode to its spoken lines, as audio |
 | [Waypoint](https://github.com/pathtofluent/waypoint) | Sorts sentence cards so the next one has exactly one unknown word |
 | [Checkpoint](https://github.com/pathtofluent/checkpoint) | A single Complete button for chapter and lesson cards |
 | [Scout](https://github.com/pathtofluent/scout) | Finds Netflix titles by country and original language |
