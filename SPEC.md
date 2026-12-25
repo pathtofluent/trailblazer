@@ -153,6 +153,7 @@ Skipping episodes already built
 - When done, update: status, the stage checkboxes, "Decisions made", and the log.
 
 ## 13. Log
+- 2026-12-25: Version 1.7.2. Quit closes the tab, at the owner's wish; one line in the page. 35 tests passing. Not tried in Chrome.
 - 2026-12-21: Version 1.7.1, rules 22a to 22c. Found on the owner's first one-episode build after the media drive was renamed: the deck file's name carried the episode twice, and nothing was recorded, so the folder view would have offered the episode again. 26 tests passing in `tests/test_season.py`, 9 in `tests/test_clean.py`. Not tested: either fix from the browser, a real build, an unwritable folder.
 - 2026-11-28: Owner imported an episode file built with the parent set to the staging deck: the cards landed under it, and Waypoint's reconcile picked them up (its label queue afterwards held 300 cards from that build, 89 of them with one unknown word). Rule 13c confirmed in Anki. Still untested: Cancel part-way, switching the choice on cards already in Anki.
 - 2026-11-28: Rule 13c added to 1.7.0: a parent deck for episode decks. 22 tests passing. Built from the browser on the made-up season with the parent set: two files, cards in `SRS Staging::Serie S01E01` and `SRS Staging::Serie 1x02`, the end screen counts the files and hides Download a copy, and the built episodes show "built on" afterwards. Not tested: importing such a file into Anki (the parent is not in the file; Anki is expected to create it or use the one already there), Waypoint sorting across the sub-decks, Cancel part-way.

@@ -16,7 +16,7 @@ import unicodedata, webbrowser, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-APP, VERSION = "PathToFluent Trailblazer", "1.7.1"
+APP, VERSION = "PathToFluent Trailblazer", "1.7.2"
 TOKEN = secrets.token_urlsafe(16)
 MEDIA_EXT = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".webm", ".ts", ".flv", ".wmv", ".mpg",
              ".mpeg", ".mp3", ".m4a", ".m4b", ".aac", ".flac", ".ogg", ".opus", ".wav"}
@@ -1217,7 +1217,7 @@ async function poll(){let j;try{j=await api("/api/job")}catch(e){setTimeout(poll
 $("#cancel").onclick=()=>api("/api/cancel",{x:1});
 $("#reveal").onclick=()=>api("/api/reveal",{x:1}).catch(()=>{});
 $("#dl").onclick=()=>{location.href="/api/download?t="+T};
-$("#quit").onclick=async()=>{if(!confirm("Quit Trailblazer?"))return;await api("/api/quit",{x:1}).catch(()=>{});document.body.innerHTML='<p style="padding:40px">Trailblazer has stopped. You can close this tab.</p>'};
+$("#quit").onclick=async()=>{if(!confirm("Quit Trailblazer?"))return;await api("/api/quit",{x:1}).catch(()=>{});document.body.innerHTML='<p style="padding:40px">Trailblazer has stopped. You can close this tab.</p>';window.close()};
 // ── whole folder ──
 const LANGS=[["es","Spanish"],["fr","French"],["en","English"],["de","German"],["it","Italian"],["pt","Portuguese"]];
 const store=(k,v)=>{try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}};

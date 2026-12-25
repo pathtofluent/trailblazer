@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.7.2 (2026-12-25)
+- **Quit** now closes the tab as well as stopping Trailblazer. If the browser will not let a page close its own tab, the "has stopped" message stays, as before.
+
 ## 1.7.1 (2026-12-21)
 - One episode mode now notes the episode in `trailblazer_done.json` in the video's folder, as Whole folder mode does.
 - In Whole folder mode, an episode already built into a different deck starts unticked and says which: "built on 2026-12-21 into deck SRS Staging::Show S01E01". Before, it started ticked and building it made duplicate cards. Tick it to build it anyway.
@@ -48,6 +51,7 @@
 - First version.
 
 ## Known gaps
+- Quit closing the tab (1.7.2) has not been tried in Chrome itself. A browser refuses when the tab has been used to visit other pages first.
 - A card's identity includes its deck name. An episode built into one deck and later into another is imported as new cards, not updated. From 1.7.1 such episodes start unticked if Trailblazer recorded the earlier build; episodes built before 1.7.1 in One episode mode are not in the record.
 - The 1.7.1 changes are covered by tests but have not been tried from the browser.
 - One deck and one file per episode is confirmed in Anki, with the episode's deck under a parent and Waypoint picking the cards up. Cancelling part-way is untested.
