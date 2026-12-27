@@ -12,7 +12,7 @@ Status: early, with light hands-on use on macOS.
 python3 trailblazer.py
 ```
 
-Needs Python 3.8 or newer and ffmpeg (`brew install ffmpeg` on macOS, `winget install ffmpeg` on Windows, your package manager on Linux). No other installs.
+Needs Python 3.8 or newer and ffmpeg (`brew install ffmpeg` on macOS, `winget install ffmpeg` on Windows, your package manager on Linux). No other installs, unless you want videos without subtitles transcribed: see Whisper below.
 
 ## Use it
 
@@ -37,6 +37,31 @@ Under **Decks**, choose **One deck for the whole show** or **One deck and one fi
 The options are set once for every episode, and there is no line-by-line review in this mode. Episodes already built, in either mode, are noted in `trailblazer_done.json` in the folder and start unticked next time. If a video has several audio tracks, the one in the language you're learning is used. Sub-folders aren't searched.
 
 Importing the same episode again updates its cards instead of duplicating them.
+
+## No subtitles? Whisper
+
+When a video has no usable subtitles in the language you're learning, Trailblazer can transcribe its audio with [Whisper](https://github.com/ggml-org/whisper.cpp) and use that instead. It runs on your own computer; nothing is uploaded.
+
+"No usable subtitles" means none at all, only a forced track (the kind that covers signs and foreign speech), or a file with just a handful of lines. A real subtitle file or track is always preferred.
+
+- In **Whole folder** mode, tick **Transcribe the audio with Whisper** and pick the model. Rows that will be transcribed say so. Transcribing happens first, episode by episode, with the progress shown.
+- In **One episode** mode, choose **No subtitles: transcribe the audio with Whisper…** in the subtitles list, set the language, and press Transcribe. The lines then load for review as usual.
+
+The transcript is saved beside the video as `<video name>.whisper.srt` and used again next time, so an episode is only ever transcribed once. Delete the file to have it done again. No existing file is written over. Cards made from a transcript carry the tag `whisper`: the text is Whisper's best hearing, not a checked subtitle, so trust it a little less.
+
+Whisper is told which language to expect, skips silence and music, and its output is cut into sentence-length lines for cards.
+
+To set it up on a Mac:
+
+```
+brew install whisper-cpp
+mkdir -p ~/.pathtofluent/whisper && cd ~/.pathtofluent/whisper
+curl -LO https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin
+curl -LO https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin
+curl -LO https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin
+```
+
+The first file is the voice-activity model and is needed. Of the other two you need at least one: `large-v3` (3.1 GB) is the most accurate, `large-v3-turbo` (1.6 GB) is several times faster. To keep the models somewhere else, start Trailblazer with `--whisper-models <folder>`.
 
 ## Cards
 

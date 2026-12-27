@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.8.0 (2026-12-27)
+- New: a video with no usable subtitles can have its audio transcribed by Whisper, on your own computer, and the transcript used as its subtitles. "No usable subtitles" means none in the language you're learning, only a forced track, or a file with a handful of lines (fewer than 1.5 a minute).
+- The transcript is saved beside the video as `<video name>.whisper.srt` and used again on later runs. No existing file is written over. Delete the transcript to have the episode transcribed again.
+- Whisper is told the language you chose, skips silence and music, and its output is cut into sentence-length lines.
+- Cards made from a transcript carry the tag `whisper`.
+- Whole folder mode: a tick box and a choice of model; transcribing is done first, with the episode and percentage shown. One episode mode: "No subtitles: transcribe the audio with Whisper…" in the subtitles list.
+- Needs `whisper-cli` (whisper.cpp), a speech model and the voice-activity model; the README has the commands. Without them Trailblazer works as before.
+- When an episode has both a full subtitle track and a forced one in the same language, the full one is now always chosen. Before, the first in alphabetical order won, which could be the forced one.
+- Fixed: cancelling a one-file-per-episode build after the first file was written showed an error. The files already written are now kept and recorded, as intended.
+
 ## 1.7.2 (2026-12-25)
 - **Quit** now closes the tab as well as stopping Trailblazer. If the browser will not let a page close its own tab, the "has stopped" message stays, as before.
 
@@ -51,6 +61,9 @@
 - First version.
 
 ## Known gaps
+- The Whisper fallback (1.8.0) has been tried only on made-up German speech from a Mac voice. A real episode, French and Spanish, Cancel while transcribing, and a folder that can't be written to are untried.
+- A transcript's times come from Whisper's own word timing, which is rougher than a subtitle file's. Around pauses a clip can start up to a second early.
+- With Whisper on, an episode whose subtitles are judged too sparse is always transcribed; there is no way to keep the sparse file for one row.
 - Quit closing the tab (1.7.2) has not been tried in Chrome itself. A browser refuses when the tab has been used to visit other pages first.
 - A card's identity includes its deck name. An episode built into one deck and later into another is imported as new cards, not updated. From 1.7.1 such episodes start unticked if Trailblazer recorded the earlier build; episodes built before 1.7.1 in One episode mode are not in the record.
 - The 1.7.1 changes are covered by tests but have not been tried from the browser.

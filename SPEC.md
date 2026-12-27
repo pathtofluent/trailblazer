@@ -4,7 +4,7 @@ status: testing
 owner: PathToFluent
 type: Local browser app (Python)
 created: 2026-11-28
-updated: 2026-12-21
+updated: 2026-12-27
 ---
 
 # Trailblazer: whole-folder import
@@ -64,6 +64,21 @@ Skipping episodes already built
 23. If the folder can't be written to, the record goes beside the deck file instead, and the end screen says where.
 24. The record is never used to delete or change anything in Anki. It only decides which rows start ticked.
 
+When there are no usable subtitles (Whisper)
+25. A video with no subtitles in the language being learned has its audio transcribed on this computer by Whisper, and the transcript is used as its subtitles. Nothing is sent anywhere.
+26. Subtitles are also not usable when they are a forced track (a file with `forced` in its name after the video's name, or an embedded track flagged or titled forced), or when they have fewer than 1.5 lines for each minute of a video two minutes or longer. A full track is always chosen before a forced one in the same language.
+27. Any usable subtitle file or embedded track wins over a transcript, saved or not.
+28. Whisper is given the language being learned (`de`, `fr`, `es` and the rest). It never detects the language.
+29. Voice-activity filtering is always on, so silence and music are not transcribed; without the voice-activity model Whisper is not offered. Whisper is not shown its own earlier text as it goes, which is what sets it repeating itself. Subtitle credits, which Whisper is known to invent, and lines that are only a caption such as `[Musik]` are dropped.
+30. The transcript is saved beside the video as `<video name>.whisper.srt` and used again on every later run, whether or not Whisper is switched on or installed. To have an episode transcribed again, delete that file.
+31. No existing file is ever written over: not a subtitle file, and not a transcript.
+32. The transcript is cut into sentences. A cue ends at a full stop, question mark or exclamation mark, or at a pause of a second and a half. A sentence longer than ten seconds or 110 characters is cut at its middle-most comma, failing that at its longest pause. A number, an initial or a common title followed by a full stop (`3.`, `Dr.`, `z.B.`, `Sr.`) does not end a cue. Trailblazer's own joining of split sentences is not applied to a transcript.
+33. Where Whisper's word times run across a stretch it was not given (a pause, music), the cue is pulled back to where the speech is.
+34. Every card made from a transcript carries the tag `whisper`, beside its usual tags.
+35. In Whole folder mode a tick box, on when Whisper is set up, switches transcribing on for the folder, with a choice of model. Rows say what will happen ("no subtitles: Whisper will transcribe the audio") and stay ticked. Transcribing is done episode by episode before any clips are cut, and the progress line names the episode and the percentage. One episode mode offers "transcribe the audio with Whisper" in the subtitles list when the video has no transcript yet, with the language and model beside it.
+36. Cancelling while Whisper is working stops it. Transcripts already finished are kept.
+37. Whisper needs `whisper-cli` (whisper.cpp), a speech model (`ggml-large-v3.bin` or `ggml-large-v3-turbo.bin`) and a voice-activity model (`ggml-silero-*.bin`). The models are looked for in `~/.pathtofluent/whisper`, or the folder given with `--whisper-models`. With any of the three missing, the tick box is greyed and says what is missing, and everything else works as before.
+
 ## 4. Examples
 
 | # | Given | Expected |
@@ -82,6 +97,11 @@ Skipping episodes already built
 | 11 | Deck name "Show", One deck and one file per episode, episodes `Show S01E01` and `Show S01E02` ticked | Two files, `Show - Show S01E01.apkg` and `Show - Show S01E02.apkg`, each holding its own media and its cards in a deck `Show S01E01` or `Show S01E02` |
 | 12 | Same as 11, built again as One deck for the whole show | Same card identities as in 11; the record shows both episodes built into "Show" |
 | 13 | Same as 11, with Put episode decks under set to "SRS Staging" | Same two files; the cards are in `SRS Staging::Show S01E01` and `SRS Staging::Show S01E02` |
+| 14 | `Show S01E01.mkv` alone, language German, Whisper on | Row ticked, "no subtitles: Whisper will transcribe the audio"; after the build `Show S01E01.whisper.srt` is beside it and its cards are tagged `whisper` |
+| 15 | Same folder opened again, Whisper off | Row paired with `Show S01E01.whisper.srt`, "no subtitles: Whisper transcript used" |
+| 16 | `Show S01E02.mkv` with `Show S01E02.de.forced.srt` only | Transcribed; the forced file is left as it is |
+| 17 | A 45-minute `Show S01E03.mkv` with a twelve-line `Show S01E03.srt` | "subtitles have only 12 lines: Whisper will transcribe the audio" |
+| 18 | `Show S01E04.mkv` with `Show S01E04.de.srt` and an old `Show S01E04.whisper.srt` | The `.de.srt` is used; no `whisper` tag |
 
 ## 5. Not doing
 - Searching sub-folders, or several seasons in one pass.
@@ -89,14 +109,17 @@ Skipping episodes already built
 - A sub-deck per episode under the show's deck by default (name the show as the parent for that).
 - Reading Anki to see what is already there. Trailblazer still never touches Anki directly.
 - Downloading subtitles.
+- Downloading the Whisper models from inside Trailblazer; the README gives the commands.
+- A translation made by Whisper. The transcript is only ever the language being learned.
+- Choosing, row by row, to keep sparse subtitles when Whisper is on. Switch Whisper off for the folder instead.
 
 ## 6. Inputs and outputs
-- **Reads:** the chosen folder's video, audio and subtitle files; embedded text tracks via ffprobe/ffmpeg; `trailblazer_done.json` if present.
-- **Writes:** `<deck name>.apkg` and `trailblazer_done.json` in the season's folder (fallbacks in rules 20 and 23).
+- **Reads:** the chosen folder's video, audio and subtitle files; embedded text tracks via ffprobe/ffmpeg; `trailblazer_done.json` if present; the Whisper models.
+- **Writes:** `<deck name>.apkg` and `trailblazer_done.json` in the season's folder (fallbacks in rules 20 and 23); `<video name>.whisper.srt` beside a video that had to be transcribed.
 - **Settings I can change:** deck name, one deck per show or per episode, target and translation language, the shared options in rule 16, which rows are ticked.
 
 ## 7. Where it runs
-- macOS (also Windows and Linux as now), Python 3.8 or newer, ffmpeg and ffprobe. No new installs.
+- macOS (also Windows and Linux as now), Python 3.8 or newer, ffmpeg and ffprobe. No new installs, unless Whisper is wanted (rule 37).
 - Anki 25.09 or newer to import the file.
 
 ## 8. Decisions made
@@ -129,6 +152,16 @@ Skipping episodes already built
 | An episode recorded under another deck name starts unticked rather than ticked (changed 2026-12-21) | Building it again under a new deck name makes duplicate cards; the row says where it went, and a tick overrides |
 | After a build the list is refreshed, so the episodes just built show "built on" | What the next run will do is visible at once |
 | The season's deck file is saved as `<deck name>.apkg` in the season's folder | Rule 20 |
+| Whisper runs through whisper.cpp's `whisper-cli`, not mlx-whisper (2026-12-27) | It was already on the owner's Mac, uses the Apple GPU, has voice-activity filtering built in, and is a program Trailblazer calls rather than a Python package it would have to import, so Trailblazer stays one file with no installs of its own |
+| Voice-activity filtering is required, not optional | The owner asked for it on; a run without it would quietly be a worse transcript |
+| Whisper is asked for one word at a time and Trailblazer cuts the sentences itself | Whisper's own segments are up to thirty seconds long; cutting is then a pure function with tests |
+| A transcript file carries no language in its name and is taken as the language being learned | The owner asked for `<same name>.whisper.srt`; a folder is one language |
+| A saved transcript is used even when Whisper is switched off | It is a file the owner already has; the switch only governs making new ones |
+| "A handful of lines" is fewer than 1.5 a minute, and only for videos of two minutes or more | Dialogue runs at eight to twenty lines a minute; a forced track at well under one. Short clips are too short to judge |
+| Whisper is run without its earlier text as context (`-mc 0`) | On ten minutes of test audio large-v3 with context wrote 24 lines that were never spoken, repeats of earlier ones; without it, none |
+| The tag is `whisper` | Short, and it sits beside `Trailblazer` and the episode tag |
+| A folder that can't be written to fails that episode rather than transcribing into a temporary place | The owner asked for the transcript to be kept for the next run; hours of work should not vanish |
+| All transcribing is done before any clips are cut | Transcripts are saved as they finish, so a cancelled run keeps them, and the count of lines is known before cutting starts |
 
 ## 9. Open questions
 - [ ] An episode built earlier on its own into a different deck is imported again as new cards, because a card's identity includes the deck name. Workaround: untick it. Whether to do more, and what: owner.
@@ -137,10 +170,11 @@ Skipping episodes already built
 - [x] **Stage 1:** Finding and pairing. Functions that take a folder listing and return the episode rows (rules 1 to 12, 21 to 22), with tests for examples 1 to 7 and 9. No interface yet.
 - [x] **Stage 2:** Whole-folder mode in the browser: the mode switch, the pairing list, building one season deck with progress, the end screen and the record file (rules 13 to 20, 23). Examples 8 and 10 checked by hand on a made-up season.
 - [x] **Stage 3:** The Decks choice: one deck for the whole show, or a deck and a file per episode (rules 13a, 13b, 19; examples 11 and 12).
+- [x] **Stage 4:** The Whisper fallback (rules 25 to 37; examples 14 to 18).
 - [ ] **Later:** Several seasons in one pass; choosing a different subtitle file for one row from the list.
 
 ## 11. How to check it works
-- `python3 tests/test_season.py` for the pairing rules.
+- `python3 tests/test_season.py` for the pairing rules, `python3 tests/test_whisper.py` for when a transcript is used and how it is cut.
 - A made-up three-episode season (one with embedded subtitles, one with none) built in the browser and imported into a separate test Anki profile.
 - Not testable on the build machine: real series files and very large seasons. The owner tries a real season after Stage 2.
 
@@ -153,6 +187,7 @@ Skipping episodes already built
 - When done, update: status, the stage checkboxes, "Decisions made", and the log.
 
 ## 13. Log
+- 2026-12-27: Stage 4 built, version 1.8.0: the Whisper fallback, rules 25 to 37. 21 tests in `tests/test_whisper.py`, 26 in `tests/test_season.py`, 9 in `tests/test_clean.py`, all passing. Tried for real with whisper.cpp 1.9.5 and both models on made-up German episodes (a Mac voice reading a script over a tone and silences): a four-episode folder built from the browser, with one episode with no subtitles, one with two lines in two minutes, one forced-only and one with a real file. Three were transcribed, their transcripts saved beside them and reused on the next scan, their cards tagged `whisper`, the fourth left alone. One episode mode transcribed, loaded and built from the browser. Ten minutes of audio took 13 seconds with large-v3-turbo and 47 with large-v3, with the percentage moving. Found and fixed on the way: word times stretched across a pause (rule 33), and large-v3 repeating itself (rule 29). Also fixed: cancelling a per-episode build after a file was written raised an error instead of keeping the files. Not tested: a real episode with real actors, music and overlapping speech; French and Spanish; Cancel during transcribing; a folder that can't be written to; importing a transcribed deck into Anki; Whisper missing (the greyed tick box was not seen, since everything was installed by then).
 - 2026-12-25: Version 1.7.2. Quit closes the tab, at the owner's wish; one line in the page. 35 tests passing. Not tried in Chrome.
 - 2026-12-21: Version 1.7.1, rules 22a to 22c. Found on the owner's first one-episode build after the media drive was renamed: the deck file's name carried the episode twice, and nothing was recorded, so the folder view would have offered the episode again. 26 tests passing in `tests/test_season.py`, 9 in `tests/test_clean.py`. Not tested: either fix from the browser, a real build, an unwritable folder.
 - 2026-11-28: Owner imported an episode file built with the parent set to the staging deck: the cards landed under it, and Waypoint's reconcile picked them up (its label queue afterwards held 300 cards from that build, 89 of them with one unknown word). Rule 13c confirmed in Anki. Still untested: Cancel part-way, switching the choice on cards already in Anki.

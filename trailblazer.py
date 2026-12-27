@@ -16,14 +16,14 @@ import unicodedata, webbrowser, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-APP, VERSION = "PathToFluent Trailblazer", "1.7.2"
+APP, VERSION = "PathToFluent Trailblazer", "1.8.0"
 TOKEN = secrets.token_urlsafe(16)
 MEDIA_EXT = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".webm", ".ts", ".flv", ".wmv", ".mpg",
              ".mpeg", ".mp3", ".m4a", ".m4b", ".aac", ".flac", ".ogg", ".opus", ".wav"}
 SUB_EXT = {".srt", ".vtt", ".ass", ".ssa"}
 TEXT_SUB_CODECS = {"subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text"}
 MODEL_ID = 1763738100331          # fixed, so every deck shares one "Trailblazer" note type
-STATE = {"video": None, "probe": None, "season": None}
+STATE = {"video": None, "probe": None, "season": None, "whisper_lines": False}
 JOB = {"state": "idle", "done": 0, "total": 0, "message": "", "path": "", "failures": 0, "files": 0}
 JOB_LOCK = threading.Lock()
 CANCEL = threading.Event()
@@ -73,7 +73,9 @@ def probe(path):
             codec = s.get("codec_name", "")
             subs.append({"n": len(subs), "label": label or "Track %d" % (len(subs) + 1),
                          "codec": codec, "text": codec in TEXT_SUB_CODECS,
-                         "lang": tags.get("language", "")})
+                         "lang": tags.get("language", ""),
+                         "forced": bool((s.get("disposition") or {}).get("forced"))
+                                   or is_forced(tags.get("title", ""))})
     try:
         duration = float(info.get("format", {}).get("duration") or 0)
     except ValueError:
@@ -318,10 +320,13 @@ def _starts_with_stem(sub_name, video_stem):
 def _pick(candidates, lang, video_stem, allow_unmarked):
     """Rules 8-10: marked files in the language, else (target only) unmarked files, else embedded."""
     want = lang_aliases(lang)
-    files = sorted(c for c in candidates["files"])
+    after = lambda f: f[len(video_stem):] if video_stem and f.lower().startswith(video_stem.lower()) else f
+    forced = lambda c: bool(c.get("forced")) if isinstance(c, dict) else is_forced(after(os.path.splitext(c)[0]))
+    files = sorted(sorted(c for c in candidates["files"]), key=forced)       # a full track before a forced one
     marked = [f for f in files if want & set(sub_language(f, video_stem))]
     unmarked = [f for f in files if not sub_language(f, video_stem)]
-    emb = [t for t in candidates["embedded"] if t.get("text") and (t.get("lang") or "").lower() in want]
+    emb = sorted((t for t in candidates["embedded"] if t.get("text") and (t.get("lang") or "").lower() in want),
+                 key=forced)
     notes = []
     if marked:
         chosen, kind, pool = marked[0], "file", marked
@@ -334,9 +339,11 @@ def _pick(candidates, lang, video_stem, allow_unmarked):
         return None, notes
     if len(pool) > 1:
         notes.append("%d found" % len(pool))
-    if kind == "file":
-        return {"kind": "file", "name": chosen, "src": "file:" + chosen}, notes
-    return {"kind": "embedded", "name": "Embedded track %d" % (chosen["n"] + 1), "src": "emb:%d" % chosen["n"]}, notes
+    got = {"kind": "file", "name": chosen, "src": "file:" + chosen} if kind == "file" else \
+        {"kind": "embedded", "name": "Embedded track %d" % (chosen["n"] + 1), "src": "emb:%d" % chosen["n"]}
+    if forced(chosen):
+        got["forced"] = True
+    return got, notes
 
 
 def built_on(record, deck, label):
@@ -376,14 +383,16 @@ def episode_deck(deck, episode, per_episode, parent=""):
     return "%s::%s" % (parent, name) if parent else name
 
 
-def plan_season(files, embedded, target, trans, record=None, deck=""):
+def plan_season(files, embedded, target, trans, record=None, deck="", whisper=False):
     """Rows for the pairing list.
     files:    names of the files in the season folder (no paths)
     embedded: {video name: [{"n", "lang", "text"}, ...]} text and image subtitle tracks per video
     target / trans: language codes ("es", "en"); trans may be "" for none
-    record:   contents of trailblazer_done.json, or None"""
+    record:   contents of trailblazer_done.json, or None
+    whisper:  True when an episode with no usable subtitles may be transcribed (rules 25-27)"""
     videos = sorted((f for f in files if os.path.splitext(f)[1].lower() in MEDIA_EXT), key=str.lower)
-    subs = sorted((f for f in files if os.path.splitext(f)[1].lower() in SUB_EXT), key=str.lower)
+    subs = sorted((f for f in files if os.path.splitext(f)[1].lower() in SUB_EXT
+                   and not is_whisper_file(f)), key=str.lower)   # a transcript is never an ordinary candidate
     stems = {v: os.path.splitext(v)[0] for v in videos}
     keys = {v: episode_key(v) for v in videos}
     cands = {v: {"files": [], "embedded": embedded.get(v, [])} for v in videos}
@@ -414,6 +423,13 @@ def plan_season(files, embedded, target, trans, record=None, deck=""):
         elif counts[key] > 1:
             notes.insert(0, "duplicate episode")
             ticked = False
+        if tgt is None or tgt.get("forced"):                  # rules 25-26: nothing usable, so a transcript
+            why = "no subtitles" if tgt is None else "only forced subtitles"
+            wt = whisper_target(stem, files, whisper)
+            if wt:
+                notes.insert(0, "%s: %s" % (why, "Whisper transcript used" if wt["src"].startswith("file:")
+                                            else "Whisper will transcribe the audio"))
+                tgt = wt
         if tgt is None:
             notes.insert(0, "no subtitles")
             ticked = False
@@ -431,6 +447,222 @@ def plan_season(files, embedded, target, trans, record=None, deck=""):
     rows.sort(key=lambda r: (r["key"] is None, r["key"][0] or 0 if r["key"] else 0,
                              r["key"][1] if r["key"] else 0, r["video"].lower()))
     return rows
+
+
+# ───────────────────────────── Whisper fallback ─────────────────────────────
+# For a video with no usable subtitles the audio is transcribed on this computer by whisper.cpp and the
+# result kept beside the video as <name>.whisper.srt. The functions down to whisper_srt are pure and
+# tested in tests/test_whisper.py. See SPEC.md, rules 25-36.
+WHISPER_EXT = ".whisper.srt"
+WHISPER_TAG = "whisper"
+WHISPER_MODELS = [("large-v3", "ggml-large-v3.bin"), ("large-v3-turbo", "ggml-large-v3-turbo.bin")]
+WHISPER_DIR = os.path.join(os.path.expanduser("~"), ".pathtofluent", "whisper")
+THIN_LINES_PER_MIN, THIN_MIN_SECONDS = 1.5, 120
+CUE_MAX_MS, CUE_MAX_CHARS, CUE_GAP_MS = 10000, 110, 1500
+STRETCH_MS, STRETCH_LEAD_MS = 1000, 600
+NOT_SENTENCE_END = {"dr", "prof", "nr", "st", "ca", "bzw", "evtl", "ggf", "inkl", "mr", "mrs", "ms", "sr", "sra",
+                    "srta", "ud", "uds", "mme", "mlle", "etc"}
+# Lines Whisper is known to invent over silence and music: subtitle credits, not speech.
+WHISPER_CREDITS = re.compile(r"amara\.org|untertitel\w*\s+(der|von|im auftrag|des)\b|sous-titr|"
+                             r"subt[ií]tulos\s+(realizados|por|de la comunidad)|subtitles\s+by|copyright\s+wdr", re.I)
+
+
+def is_whisper_file(name):
+    return name.lower().endswith(WHISPER_EXT)
+
+
+def is_forced(text):
+    return "forced" in _tokens(text)
+
+
+def thin_subs(lines, duration_s):
+    """True when a subtitle track is too sparse to be the dialogue: a forced-narrative track that only
+    covers signs and foreign speech. Short clips are never judged this way."""
+    return bool(duration_s) and duration_s >= THIN_MIN_SECONDS and lines < duration_s / 60.0 * THIN_LINES_PER_MIN
+
+
+def whisper_target(stem, files, may_transcribe):
+    """The Whisper source for a video: its saved transcript if one is in `files`, else a transcript
+    still to be made when that is allowed, else None."""
+    saved = [f for f in files if f.lower() == (stem + WHISPER_EXT).lower()]
+    if saved:
+        return {"kind": "whisper", "name": saved[0], "src": "file:" + saved[0]}
+    if may_transcribe:
+        return {"kind": "whisper", "name": "Whisper (made when built)", "src": "whisper:new"}
+    return None
+
+
+def _ends_sentence(word):
+    w = word.rstrip("\"'”’»)]")
+    if not w or w[-1] not in ".!?…":
+        return False
+    if w[-1] != "." or w.endswith("..."):
+        return True
+    body = w[:-1].lstrip("\"'“‘«([¿¡").lower()
+    if not body or body.isdigit() or len(body) == 1 or "." in body:    # 3. (an ordinal), a. , z.B.
+        return False
+    return body not in NOT_SENTENCE_END
+
+
+def _unstretch(words):
+    """Whisper is given only the stretches with speech in them, and its times run on across what was
+    cut out: the silence or music lands inside a word or two, which then seem to last for seconds, and
+    a word before them in the same sentence can be left on the far side. Pull those words back to a
+    length a word can have, against the speech that follows, and bring that leading word over too."""
+    fair = lambda w: 250 + 90 * len(w["text"])
+    long = lambda w: w["end"] - w["start"] > fair(w) + STRETCH_MS
+    k = 0
+    while k < len(words):
+        if not long(words[k]):
+            k += 1
+            continue
+        k2 = k
+        while k2 + 1 < len(words) and long(words[k2 + 1]) and not _ends_sentence(words[k2]["text"]):
+            k2 += 1
+        j = k
+        while j > 0 and not _ends_sentence(words[j - 1]["text"]):
+            j -= 1
+        lead = words[j:k]
+        move = words[k:k2 + 1]
+        if sum(x["end"] - x["start"] for x in lead) <= STRETCH_LEAD_MS:
+            move = lead + move
+        at = words[k2]["end"]
+        for x in reversed(move):
+            x["start"], x["end"] = at - min(x["end"] - x["start"], fair(x)), at
+            at = x["start"]
+        k = k2 + 1
+    return words
+
+
+def whisper_cues(words):
+    """Group Whisper's words into sentence-length cues for cards.
+    words: [{"start": ms, "end": ms, "text": "word"}] in order. A cue ends at closing punctuation or at a
+    pause; one that would run too long is cut at its last comma, failing that at its longest pause."""
+    words = _unstretch([dict(w, text=w["text"].strip()) for w in words if w["text"].strip()])
+    groups, cur = [], []
+    for i, w in enumerate(words):
+        if cur and w["start"] - cur[-1]["end"] >= CUE_GAP_MS:
+            groups.append(cur)
+            cur = []
+        cur.append(w)
+        if _ends_sentence(w["text"]):
+            groups.append(cur)
+            cur = []
+    if cur:
+        groups.append(cur)
+
+    def too_long(g):
+        return g[-1]["end"] - g[0]["start"] > CUE_MAX_MS or len(" ".join(w["text"] for w in g)) > CUE_MAX_CHARS
+
+    def split(g):
+        if len(g) < 4 or not too_long(g):
+            return [g]
+        cuts = range(2, len(g) - 1)                              # cut before g[k], two words at least each side
+        commas = [k for k in cuts if g[k - 1]["text"][-1] in ",;:"]
+        mid = lambda k: abs(k - len(g) / 2.0)
+        k = min(commas, key=mid) if commas else max(cuts, key=lambda k: (g[k]["start"] - g[k - 1]["end"], -mid(k)))
+        return split(g[:k]) + split(g[k:])
+
+    cues = []
+    for g in groups:
+        for part in split(g):
+            text = " ".join(w["text"] for w in part)
+            if not any(c.isalnum() for c in text) or WHISPER_CREDITS.search(text) \
+                    or re.fullmatch(r"\s*[\[(*][^\])*]*[\])*]\s*", text):   # [Musik], (Applaus), *lacht*
+                continue
+            cues.append({"start": part[0]["start"], "end": max(part[-1]["end"], part[0]["start"] + 1), "text": text})
+    return cues
+
+
+def _srt_time(ms):
+    h, rem = divmod(int(ms), 3600000)
+    m, rem = divmod(rem, 60000)
+    return "%02d:%02d:%02d,%03d" % (h, m, rem // 1000, rem % 1000)
+
+
+def whisper_srt(cues):
+    return "".join("%d\n%s --> %s\n%s\n\n" % (i, _srt_time(c["start"]), _srt_time(c["end"]), c["text"])
+                   for i, c in enumerate(cues, 1))
+
+
+def whisper_words(data):
+    """Words with times from whisper-cli's JSON, made with one word to a segment."""
+    out = []
+    for seg in data.get("transcription", []):
+        text, off = seg.get("text", ""), seg.get("offsets") or {}
+        if text.strip() and "from" in off and "to" in off:
+            out.append({"start": int(off["from"]), "end": int(off["to"]), "text": text})
+    return out
+
+
+def whisper_status(folder=None):
+    """What is in place for transcribing: the program, the speech models found, the voice-activity model."""
+    folder = folder or WHISPER_DIR
+    cli = find_tool("whisper-cli")
+    have = lambda f: os.path.isfile(os.path.join(folder, f))
+    models = [name for name, f in WHISPER_MODELS if have(f)]
+    try:
+        vads = sorted(f for f in os.listdir(folder) if f.lower().startswith("ggml-silero") and f.endswith(".bin"))
+    except OSError:
+        vads = []
+    return {"cli": cli or "", "models": models, "vad": os.path.join(folder, vads[-1]) if vads else "",
+            "folder": folder, "ready": bool(cli and models and vads and FFMPEG)}
+
+
+def transcribe(video, track, lang, model, progress=None):
+    """Transcribe one video's audio into <name>.whisper.srt beside it and return that path.
+    Returns None if cancelled. An existing file is never written over."""
+    out = os.path.splitext(video)[0] + WHISPER_EXT
+    if os.path.exists(out):
+        return out
+    st = whisper_status()
+    if not st["ready"]:
+        raise ValueError("Whisper is not set up")
+    names = dict(WHISPER_MODELS)
+    model = model if model in st["models"] else st["models"][0]
+    if not os.access(os.path.dirname(out), os.W_OK):
+        raise ValueError("the folder can't be written to, so the transcript can't be saved")
+    work = tempfile.mkdtemp(prefix="trailblazer_whisper_")
+    try:
+        wav = os.path.join(work, "audio.wav")
+        r = run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-i", video, "-vn", "-sn",
+                 "-map", "0:a:%d" % track, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav])
+        if r.returncode != 0 or not os.path.exists(wav):
+            raise ValueError("ffmpeg could not read the audio: " + r.stderr.decode("utf-8", "replace")[-200:])
+        cmd = [st["cli"], "-m", os.path.join(st["folder"], names[model]), "-l", lang,   # the language is given,
+               "--vad", "-vm", st["vad"], "-sns", "-mc", "0",                          # never detected
+               "-ml", "1", "-sow", "-oj", "-of", os.path.join(work, "out"), "-pp", "-f", wav]
+        kw = {"creationflags": 0x08000000} if os.name == "nt" else {}
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, **kw)
+        tail = []
+        for raw in proc.stderr:                                   # "... progress =  35%"
+            line = raw.decode("utf-8", "replace")
+            tail = (tail + [line])[-8:]
+            m = re.search(r"progress\s*=\s*(\d+)%", line)
+            if m and progress:
+                progress(int(m.group(1)))
+            if CANCEL.is_set():
+                proc.kill()
+                break
+        proc.wait()
+        if CANCEL.is_set():
+            return None
+        js = os.path.join(work, "out.json")
+        if proc.returncode != 0 or not os.path.exists(js):
+            raise ValueError("Whisper failed: " + "".join(tail).strip()[-300:])
+        data = json.loads(open(js, "rb").read().decode("utf-8", "replace"))
+        cues = whisper_cues(whisper_words(data))
+        if not cues:
+            raise ValueError("Whisper found no speech")
+        if os.path.exists(out):                                   # appeared while we worked: leave it be
+            return out
+        part = out + ".part"
+        with open(part, "w", encoding="utf-8") as f:
+            f.write(whisper_srt(cues))
+        os.replace(part, out)
+        return out
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 # ───────────────────────────── Anki package writer ─────────────────────────────
@@ -638,7 +870,7 @@ def cut_episode(video, pr, lines, deck, episode, opts, work):
         seq = "%s_%s" % (episode, res["seq"])
         guid = base64.urlsafe_b64encode(hashlib.sha1(("%s|%s|%d" % (deck, episode, ln["start"]))
                                                      .encode("utf-8")).digest()[:9]).decode()
-        notes.append({"guid": guid, "tags": ["Trailblazer", slugify(episode, "episode")],
+        notes.append({"guid": guid, "tags": ["Trailblazer", slugify(episode, "episode")] + list(opts.get("tags") or []),
                       "fields": [html.escape(seq), html.escape(ln["text"]), html.escape(ln.get("trans") or ""),
                                  "[sound:%s]" % res["audio"] if res["audio"] else "",
                                  '<img src="%s">' % res["shot"] if res["shot"] else "",
@@ -671,7 +903,8 @@ def generate(req):
         episode = (req.get("episode") or pr["stem"]).strip()
         lines = req["lines"]
         set_job(state="running", done=0, total=len(lines), message="Cutting clips…", path="", failures=0)
-        built = cut_episode(video, pr, lines, deck, episode, req, work)
+        opts = dict(req, tags=[WHISPER_TAG] if STATE["whisper_lines"] else [])
+        built = cut_episode(video, pr, lines, deck, episode, opts, work)
         if built is None:
             set_job(state="cancelled", message="Cancelled.")
             return
@@ -691,6 +924,20 @@ def generate(req):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def transcribe_one(req):
+    """One episode mode: make the transcript for the chosen video as a job the page can follow."""
+    try:
+        say = lambda pct: set_job(done=pct, total=100, message="Whisper is transcribing the audio… %d%%" % pct)
+        out = transcribe(STATE["video"], int(req.get("track", 0)), req.get("lang") or "es",
+                         req.get("model") or "", say)
+        if out is None:
+            set_job(state="cancelled", message="Cancelled.", phase="")
+        else:
+            set_job(state="done", path=out, message="Transcript saved.", phase="")
+    except Exception as e:
+        set_job(state="error", message=str(e) or e.__class__.__name__, phase="")
+
+
 # ───────────────────────────── whole folder (season) ─────────────────────────────
 def pick_audio_track(pr, lang):
     """The first audio track tagged with the language being learned, else the first track."""
@@ -707,11 +954,36 @@ def season_lines(folder, video, row, opts):
     src = lambda s: "file:" + os.path.join(folder, s[5:]) if s.startswith("file:") else s
     sfx = bool(opts.get("strip_sfx", True))
     target = tidy(load_source(path, src(row["target"]["src"])), int(opts.get("shift", 0)), sfx)
-    if opts.get("join", True):
+    if opts.get("join", True) and row["target"]["kind"] != "whisper":   # a transcript is cut into sentences already
         target = join_split(target)
     trans = tidy(load_source(path, src(row["trans"]["src"])), int(opts.get("trans_shift", 0)), sfx) \
         if row.get("trans") else []
     return pair(target, trans)
+
+
+def episode_lines(folder, video, row, pr, opts, say=None):
+    """An episode's lines for building, and whether they come from a Whisper transcript. Subtitles that
+    turn out too sparse give way to a transcript, and a transcript not yet made is made here.
+    Returns None if cancelled."""
+    tgt, allowed = row["target"], bool(opts.get("whisper")) and whisper_status()["ready"]
+    if tgt["kind"] != "whisper":
+        lines = season_lines(folder, video, row, opts)
+        wt = whisper_target(os.path.splitext(video)[0], os.listdir(folder), allowed) \
+            if thin_subs(len(lines), pr["duration"]) else None
+        if not wt:
+            return lines, False
+        tgt = wt
+    if tgt["src"] == "whisper:new":
+        if not allowed:
+            raise ValueError("no subtitles, and Whisper is not set up")
+        if say:
+            say(0)
+        out = transcribe(os.path.join(folder, video), row.get("audio", 0), opts.get("target") or "es",
+                         opts.get("whisper_model") or "", say)
+        if out is None:
+            return None
+        tgt = {"kind": "whisper", "name": os.path.basename(out), "src": "file:" + os.path.basename(out)}
+    return season_lines(folder, video, dict(row, target=tgt), opts), True
 
 
 def read_record(folder):
@@ -750,7 +1022,8 @@ def scan_season(req):
             embedded[f] = probes[f]["subs"] if probes[f] else []
     deck = (req.get("deck") or os.path.basename(folder)).strip()
     target, trans = req.get("target") or "es", req.get("trans") or ""
-    rows = plan_season(files, embedded, target, trans, read_record(folder), deck)
+    allowed = bool(req.get("whisper")) and whisper_status()["ready"]
+    rows = plan_season(files, embedded, target, trans, read_record(folder), deck, whisper=allowed)
     for r in rows:
         pr = probes.get(r["video"])
         r["lines"] = None
@@ -761,11 +1034,26 @@ def scan_season(req):
         r["audio"] = pick_audio_track(pr, target)
         if len(pr["audio"]) > 1:
             r["notes"].append("audio: " + pr["audio"][r["audio"]]["label"])
-        if r["target"] and r["target"]["kind"] == "file":     # embedded tracks are counted when built
+        if r["target"] and r["target"]["src"].startswith("file:"):   # embedded tracks are counted when built
             try:
                 r["lines"] = len(season_lines(folder, r["video"], r, req))
             except Exception:
                 r["lines"] = 0
+            wt = whisper_target(r["episode"], files, allowed) \
+                if r["target"]["kind"] == "file" and thin_subs(r["lines"], pr["duration"]) else None
+            if wt:                                            # rule 26: a handful of lines is no dialogue track
+                r["notes"].insert(0, "subtitles have only %d line%s: %s" % (
+                    r["lines"], "" if r["lines"] == 1 else "s", "Whisper transcript used"
+                    if wt["src"].startswith("file:") else "Whisper will transcribe the audio"))
+                r["target"], r["lines"] = wt, None
+                r["notes"] = [n for n in r["notes"] if n != "language not marked in file name"]
+                if wt["src"].startswith("file:"):
+                    try:
+                        r["lines"] = len(season_lines(folder, r["video"], r, req))
+                    except Exception:
+                        r["lines"] = 0
+                else:
+                    continue
             if not r["lines"]:
                 r["notes"].insert(0, "no subtitle lines found")
                 r["ticked"] = False
@@ -785,24 +1073,35 @@ def generate_season(req):
 
     try:
         set_job(state="running", done=0, total=0, message="Reading subtitles…", path="", failures=0,
-                failed=[], record="", files=0)
+                failed=[], record="", files=0, phase="")
         jobs = []
         for video in req["episodes"]:
             row = season["rows"].get(video)
             try:
                 if not row or not row["target"]:
                     raise ValueError("no subtitles")
-                lines = season_lines(folder, video, row, req)
+                n, of = len(jobs) + len(failed) + 1, len(req["episodes"])
+
+                def say(pct, name=row["episode"], n=n, of=of):
+                    set_job(done=pct, total=100, phase="whisper",
+                            message="Episode %d of %d (%s): Whisper is transcribing the audio… %d%%" % (n, of, name, pct))
+                got = episode_lines(folder, video, row, probes[video], req, say)
+                set_job(done=0, total=0, phase="", message="Reading subtitles…")
+                if got is None:
+                    set_job(state="cancelled", message="Cancelled. No deck was written. Transcripts already "
+                                                       "finished are kept beside their videos.")
+                    return
+                lines, from_whisper = got
                 if not lines:
                     raise ValueError("no subtitle lines found")
-                jobs.append((row, lines))
+                jobs.append((dict(row, whisper=from_whisper), lines))
             except Exception as e:
                 failed.append({"episode": row["episode"] if row else video, "reason": str(e) or e.__class__.__name__})
         set_job(total=sum(len(l) for _, l in jobs), failed=failed)
         for i, (row, lines) in enumerate(jobs, 1):
             set_job(message="Episode %d of %d (%s): cutting clips…" % (i, len(jobs), row["episode"]))
             try:
-                opts = dict(req, track=row.get("audio", 0))
+                opts = dict(req, track=row.get("audio", 0), tags=[WHISPER_TAG] if row.get("whisper") else [])
                 res = cut_episode(os.path.join(folder, row["video"]), probes[row["video"]], lines,
                                   deck, row["episode"], opts, work)
             except Exception as e:
@@ -812,7 +1111,7 @@ def generate_season(req):
                 continue
             if res is None:
                 if outs:                                      # per-episode files already written are kept
-                    set_job(state="cancelled", path=outs[0], files=len(outs), record=write_record(),
+                    set_job(state="cancelled", path=outs[0], files=len(outs), record=write_record(folder, out_dir, deck, built),
                             message="Cancelled. %d episode file%s already written %s kept, in %s."
                                     % (len(outs), "" if len(outs) == 1 else "s",
                                        "is" if len(outs) == 1 else "are", out_dir))
@@ -930,7 +1229,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if u.path == "/api/status":
                 return self._send(200, {"ffmpeg": bool(FFMPEG and FFPROBE), "version": VERSION,
-                                        "platform": sys.platform})
+                                        "platform": sys.platform, "whisper": whisper_status()})
             if u.path == "/api/ls":
                 return self._send(200, list_dir(g("path"), g("kind")))
             if u.path == "/api/job":
@@ -969,11 +1268,13 @@ class Handler(BaseHTTPRequestHandler):
                 if not STATE["video"]:
                     raise ValueError("Choose a video first.")
                 sfx = bool(req.get("strip_sfx", True))
+                from_whisper = req["target"].startswith("file:") and is_whisper_file(req["target"])
                 target = tidy(load_source(STATE["video"], req["target"]), int(req.get("shift", 0)), sfx)
-                if req.get("join", True):
+                if req.get("join", True) and not from_whisper:
                     target = join_split(target)
                 if not target:
                     raise ValueError("No subtitle lines found in that source.")
+                STATE["whisper_lines"] = from_whisper
                 trans = tidy(load_source(STATE["video"], req["trans"]), int(req.get("trans_shift", 0)), sfx) \
                     if req.get("trans") else []
                 return self._send(200, {"lines": pair(target, trans)})
@@ -985,6 +1286,18 @@ class Handler(BaseHTTPRequestHandler):
                 CANCEL.clear()
                 set_job(state="running", done=0, total=len(req["lines"]), message="Starting…", path="", failures=0)
                 threading.Thread(target=generate, args=(req,), daemon=True).start()
+                return self._send(200, {"ok": True})
+            if u.path == "/api/transcribe":
+                if JOB["state"] == "running":
+                    raise ValueError("Trailblazer is busy. Wait for it to finish.")
+                if not STATE["video"]:
+                    raise ValueError("Choose a video first.")
+                if not whisper_status()["ready"]:
+                    raise ValueError("Whisper is not set up.")
+                CANCEL.clear()
+                set_job(state="running", done=0, total=100, message="Whisper is transcribing the audio…", path="",
+                        failures=0, phase="whisper")
+                threading.Thread(target=transcribe_one, args=(req,), daemon=True).start()
                 return self._send(200, {"ok": True})
             if u.path == "/api/season/scan":
                 if JOB["state"] == "running":
@@ -1074,6 +1387,7 @@ macOS: install Homebrew from brew.sh, then run <code>brew install ffmpeg</code> 
 <div class="row"><label>Deck name</label><input type="text" id="fdeck" placeholder="The folder's name"></div>
 <div class="row"><label>Decks</label><select id="fsplit" style="flex:0 0 auto"><option value="show">One deck for the whole show</option><option value="episode">One deck and one file per episode</option></select><span class="hint" style="margin:0" id="fsplithint"></span></div>
 <div class="row hide" id="fparentrow"><label>Put episode decks under</label><input type="text" id="fparent" placeholder="Leave empty for decks at the top level"><span class="hint" style="margin:0" id="fparenthint"></span></div>
+<div class="row"><label>No usable subtitles</label><input type="checkbox" id="fwh"><span>Transcribe the audio with Whisper, on this computer</span><select id="fwmodel" style="flex:0 0 auto"></select><span class="hint" style="margin:0" id="fwhint"></span></div>
 <details><summary>Timing, clean-up, audio and image options (used for every episode)</summary>
 <div class="row"><label>Shift subtitles by</label><input type="number" id="fshift" value="0" step="50"> ms</div>
 <div class="row"><label>Shift translation by</label><input type="number" id="ftshift" value="0" step="50"> ms</div>
@@ -1100,6 +1414,7 @@ macOS: install Homebrew from brew.sh, then run <code>brew install ffmpeg</code> 
 <div class="row"><label>Subtitles (language you're learning)</label><select id="target" disabled><option value="">Choose a video first</option></select></div>
 <div class="row"><label>Translation subtitles (optional)</label><select id="trans" disabled><option value="">None</option></select></div>
 <div class="row hide" id="trackrow"><label>Audio track</label><select id="track"></select></div>
+<div class="row hide" id="whrow"><label>Whisper transcript</label><select id="whlang" style="flex:0"></select><select id="whmodel" style="flex:0 0 auto"></select><button id="whgo">Transcribe</button><button id="whcancel" class="hide">Cancel</button><span class="hint" style="margin:0" id="whmsg">Saved beside the video as a .whisper.srt file. An episode takes some minutes.</span></div>
 <details><summary>Timing and clean-up options</summary>
 <div class="row"><label>Shift subtitles by</label><input type="number" id="shift" value="0" step="50"> ms <span class="hint" style="margin:0">(positive = later; use if the text is out of sync with the speech)</span></div>
 <div class="row"><label>Shift translation by</label><input type="number" id="tshift" value="0" step="50"> ms</div>
@@ -1159,6 +1474,7 @@ $("#fbpick").onclick=()=>{$("#fb").close();fbDone(S.fb.path)};
 function fillSubs(sel,first){const p=S.probe,keep=sel.value;sel.innerHTML="";const o=(v,t,dis)=>{const e=document.createElement("option");e.value=v;e.textContent=t;if(dis)e.disabled=true;sel.appendChild(e)};
   o("",first);p.sidecars.forEach(f=>o("file:"+f,"File: "+base(f)));(S.extra||[]).forEach(f=>o("file:"+f,"File: "+base(f)));
   p.subs.forEach(s=>o("emb:"+s.n,"Inside the video: "+s.label+(s.text?"":" (image-based, can't be used)"),!s.text));
+  if(sel.id=="target"&&S.wh&&S.wh.ready&&p.audio.length&&!p.sidecars.some(f=>f.toLowerCase().endsWith(".whisper.srt")))o("whisper","No subtitles: transcribe the audio with Whisper…");
   o("browse","Browse for a subtitle file…");sel.disabled=false;if([...sel.options].some(x=>x.value==keep))sel.value=keep}
 async function setVideo(path){$("#err1").textContent="";$("#video").value=path;if(!path)return;$("#loadmsg").textContent="Reading file…";
   try{S.probe=await api("/api/probe",{video:path})}catch(e){$("#err1").textContent=e.message;$("#loadmsg").textContent="";return}
@@ -1168,7 +1484,14 @@ async function setVideo(path){$("#err1").textContent="";$("#video").value=path;i
   $("#deck").value=p.stem;$("#episode").value=p.stem;$("#outdir").value=p.folder;
   $("#wshot").checked=p.has_video;$("#wshot").disabled=!p.has_video;$("#waudio").checked=p.audio.length>0;$("#waudio").disabled=!p.audio.length;
   $("#s2").classList.add("hide");$("#s3").classList.add("hide");ready()}
-function ready(){$("#load").disabled=!(S.probe&&$("#target").value&&$("#target").value!="browse")}
+function ready(){const v=$("#target").value;$("#whrow").classList.toggle("hide",v!="whisper");$("#load").disabled=!(S.probe&&v&&v!="browse"&&v!="whisper")}
+$("#whgo").onclick=async()=>{$("#err1").textContent="";try{await api("/api/transcribe",{lang:$("#whlang").value,model:$("#whmodel").value,track:+$("#track").value||0})}catch(e){$("#err1").textContent=e.message;return}
+  $("#whgo").disabled=true;$("#whcancel").classList.remove("hide");whpoll()};
+$("#whcancel").onclick=()=>api("/api/cancel",{x:1});
+async function whpoll(){let j;try{j=await api("/api/job")}catch(e){setTimeout(whpoll,1000);return}
+  $("#whmsg").textContent=j.message;if(j.state=="running"){setTimeout(whpoll,700);return}
+  $("#whgo").disabled=false;$("#whcancel").classList.add("hide");if(j.state=="error"){$("#err1").textContent="Couldn't transcribe: "+j.message;return}
+  if(j.state=="done"){const f=j.path;await setVideo($("#video").value);$("#target").value="file:"+f;ready()}}
 $("#bvideo").onclick=()=>browse("video","",setVideo);
 $("#video").onchange=e=>setVideo(e.target.value.trim().replace(/^["']|["']$/g,""));
 ["target","trans"].forEach(id=>$("#"+id).onchange=e=>{const sel=e.target;if(sel.value=="browse"){sel.value="";browse("subs",S.probe.folder,f=>{S.extra.push(f);const a=$("#target").value,b=$("#trans").value;
@@ -1233,12 +1556,13 @@ $("#folder").oninput=fready;
 $("#bfolder").onclick=()=>browse("dir",$("#folder").value||store("sdDir")||"",p=>{$("#folder").value=p;fready();if(!$("#fdeck").value)$("#fdeck").value=base(p);scan()});
 ["flang","ftrans"].forEach(id=>$("#"+id).onchange=()=>{store("tbLang",$("#flang").value);store("tbTrans",$("#ftrans").value);if(S.season)scan()});
 $("#fdeck").onchange=()=>{if(S.season)scan()};
+$("#fwh").onchange=()=>{store("tbWhisper",$("#fwh").checked?"1":"0");if(S.season)scan()};$("#fwmodel").onchange=()=>store("tbWModel",$("#fwmodel").value);
 const fsplit=()=>{const e=$("#fsplit").value=="episode",par=$("#fparent").value.trim();store("tbSplit",$("#fsplit").value);store("tbParent",par);
   $("#fparentrow").classList.toggle("hide",!e);$("#fparenthint").textContent=par?"e.g. "+par+"::Show S01E03":"";
   $("#fsplithint").textContent=e?"One file per episode, each with a deck of its own named after the episode. The deck name above only starts the file names.":"Episodes are told apart by tag."};
 $("#fparent").value=store("tbParent")||"";$("#fparent").oninput=fsplit;
 $("#fsplit").value=store("tbSplit")=="episode"?"episode":"show";$("#fsplit").onchange=fsplit;fsplit();
-const fopts=()=>({folder:$("#folder").value.trim().replace(/^["']|["']$/g,""),deck:$("#fdeck").value.trim(),target:$("#flang").value,trans:$("#ftrans").value,
+const fopts=()=>({folder:$("#folder").value.trim().replace(/^["']|["']$/g,""),deck:$("#fdeck").value.trim(),target:$("#flang").value,trans:$("#ftrans").value,whisper:$("#fwh").checked,whisper_model:$("#fwmodel").value,
   shift:+$("#fshift").value||0,trans_shift:+$("#ftshift").value||0,strip_sfx:$("#fsfx").checked,join:$("#fjoin").checked});
 async function scan(){$("#ferr1").textContent="";$("#fscan").disabled=true;$("#fscanmsg").textContent="Looking through the folder…";
   try{const r=await api("/api/season/scan",fopts());S.season=r;$("#folder").value=r.folder;if(!$("#fdeck").value)$("#fdeck").value=r.deck;frender();
@@ -1264,7 +1588,7 @@ $("#fgo").onclick=async()=>{$("#ferr2").textContent="";$("#fdone").classList.add
   catch(e){$("#ferr2").textContent=e.message;return}
   $("#fgo").disabled=true;$("#fscan").disabled=true;$("#fcancel").classList.remove("hide");$("#fprog").classList.remove("hide");fpoll()};
 async function fpoll(){let j;try{j=await api("/api/job")}catch(e){setTimeout(fpoll,1000);return}
-  $("#fpbar").max=j.total||1;$("#fpbar").value=j.done;$("#fpmsg").textContent=j.state=="running"?`${j.message} ${j.total?j.done+" of "+j.total+" lines":""}`:j.message;
+  $("#fpbar").max=j.total||1;$("#fpbar").value=j.done;$("#fpmsg").textContent=j.state=="running"?`${j.message} ${j.total&&j.phase!="whisper"?j.done+" of "+j.total+" lines":""}`:j.message;
   if(j.state=="running"){setTimeout(fpoll,700);return}
   $("#fgo").disabled=false;$("#fcancel").classList.add("hide");$("#fprog").classList.add("hide");fready();
   const fl=(j.failed||[]).map(f=>`<li>${esc(f.episode)}: ${esc(f.reason)}</li>`).join("");
@@ -1278,16 +1602,26 @@ $("#fcancel").onclick=()=>api("/api/cancel",{x:1});
 $("#freveal").onclick=()=>api("/api/reveal",{x:1}).catch(()=>{});
 $("#fdl").onclick=()=>{location.href="/api/download?t="+T};
 if(store("tbMode")=="folder")setMode("folder");
+$("#whlang").innerHTML=LANGS.map(([c,n])=>`<option value="${c}">${n}</option>`).join("");$("#whlang").value=store("tbLang")||"es";
 
-api("/api/status").then(s=>{if(!s.ffmpeg){$("#noff").classList.remove("hide");$("#s1").classList.add("hide")}});
+api("/api/status").then(s=>{if(!s.ffmpeg){$("#noff").classList.remove("hide");$("#s1").classList.add("hide")}
+  const w=S.wh=s.whisper||{},ms=(w.models||[]).map(m=>`<option value="${m}">${m}</option>`).join("");$("#fwmodel").innerHTML=ms;$("#whmodel").innerHTML=ms;
+  if(w.ready){const m=store("tbWModel");if(m&&w.models.includes(m)){$("#fwmodel").value=m;$("#whmodel").value=m}$("#fwh").checked=store("tbWhisper")!="0";
+    $("#fwhint").textContent="Kept beside the video as a .whisper.srt file; its cards are tagged whisper."}
+  else{$("#fwh").disabled=true;$("#fwmodel").classList.add("hide");
+    $("#fwhint").textContent="Not set up: "+(!w.cli?"whisper-cli is not installed. ":"")+(!(w.models||[]).length?"No speech model in "+w.folder+". ":"")+(!w.vad?"No voice-activity model there. ":"")+"See the README."}});
 </script></body></html>"""
 
 
 def main():
+    global WHISPER_DIR
     ap = argparse.ArgumentParser(description="Trailblazer - video + subtitles to Anki cards")
     ap.add_argument("--port", type=int, default=8777)
     ap.add_argument("--no-browser", action="store_true", help="don't open the browser automatically")
+    ap.add_argument("--whisper-models", default=WHISPER_DIR,
+                    help="folder holding the Whisper model files (default: %(default)s)")
     args = ap.parse_args()
+    WHISPER_DIR = os.path.abspath(os.path.expanduser(args.whisper_models))
     try:
         httpd = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     except OSError:
