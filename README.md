@@ -61,7 +61,7 @@ curl -LO https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3
 curl -LO https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin
 ```
 
-The first file is the voice-activity model and is needed. Of the other two you need at least one: `large-v3` (3.1 GB) is the most accurate, `large-v3-turbo` (1.6 GB) is several times faster. To keep the models somewhere else, start Trailblazer with `--whisper-models <folder>`.
+The first file is the voice-activity model and is needed. Of the other two you need at least one: `large-v3` (3.1 GB) is the more accurate and the one to prefer; `large-v3-turbo` (1.6 GB) is several times faster and makes more mistakes. To keep the models somewhere else, start Trailblazer with `--whisper-models <folder>`.
 
 ## Cards
 

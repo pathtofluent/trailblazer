@@ -61,7 +61,8 @@
 - First version.
 
 ## Known gaps
-- The Whisper fallback (1.8.0) has been tried only on made-up German speech from a Mac voice. A real episode, French and Spanish, Cancel while transcribing, and a folder that can't be written to are untried.
+- The Whisper fallback (1.8.0) has been used on one real German episode in One episode mode, with both models, and imported into Anki. French and Spanish, Whole folder mode on real episodes, Cancel while transcribing, and a folder that can't be written to are untried.
+- Whisper mishears invented names and slang, and can spell one name several ways in an episode. large-v3 does better than large-v3-turbo; neither is a checked subtitle.
 - A transcript's times come from Whisper's own word timing, which is rougher than a subtitle file's. Around pauses a clip can start up to a second early.
 - With Whisper on, an episode whose subtitles are judged too sparse is always transcribed; there is no way to keep the sparse file for one row.
 - Quit closing the tab (1.7.2) has not been tried in Chrome itself. A browser refuses when the tab has been used to visit other pages first.
